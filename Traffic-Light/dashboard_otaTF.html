@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<title>Traffic Light Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--
+  ╔══════════════════════════════════════════════════════════╗
+  ║   TRAFFIC LIGHT MQTT DASHBOARD                          ║
+  ║   Buka file ini langsung dari browser (double-click)    ║
+  ║   Tidak perlu server — bisa dari jaringan mana saja     ║
+  ╚══════════════════════════════════════════════════════════╝
+
+  CARA PAKAI:
+  1. Isi bagian CONFIG di bawah (MQTT_HOST, MQTT_USER, MQTT_PASS)
+  2. Double-click file ini untuk buka di browser
+  3. Klik "CONNECT"
+  4. Dashboard akan otomatis sync dengan ESP32
+
+  LIBRARY: MQTT.js via CDN (butuh koneksi internet untuk load)
+-->
+<script src="https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+/* ─── Reset & Vars ───────────────────────────────────────── */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#050810;--panel:#090d1a;--border:#162040;
+  --glow:#00ffe0;--glow2:#0088ff;--warn:#ff9500;
+  --err:#ff2d55;--ok:#00ff88;--text:#c8deff;--muted:#3a5080;
+  --red:#ff3b3b;--yellow:#ffd000;--green:#00ff88;
+  --mono:'Share Tech Mono',monospace;
+  --head:'Orbitron',sans-serif;
+}
+body{
+  background:var(--bg);color:var(--text);font-family:var(--mono);
+  min-height:100vh;padding:20px;
+  background-image:
+    repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(0,255,224,.012) 2px,rgba(0,255,224,.012) 4px);
+}
+body::before{
+  content:'';position:fixed;inset:0;
+  background-image:
+    linear-gradient(rgba(0,136,255,.04) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(0,136,255,.04) 1px,transparent 1px);
+  background-size:40px 40px;pointer-events:none;z-index:0;
+}
+.wrap{position:relative;z-index:1;width:100%;max-width:540px;margin:0 auto}
+
+/* ─── Header ─────────────────────────────────────────────── */
+.hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px}
+.brand{font-family:var(--head);font-size:11px;font-weight:900;letter-spacing:.2em;color:var(--glow);text-shadow:0 0 12px var(--glow)}
+.brand span{color:var(--glow2)}
+.conn-status{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--muted)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted);transition:background .3s,box-shadow .3s}
+.dot.online{background:var(--ok);box-shadow:0 0 10px var(--ok);animation:pulse 1.8s ease-in-out infinite}
+.dot.connecting{background:var(--warn);box-shadow:0 0 10px var(--warn);animation:pulse .8s ease-in-out infinite}
+.dot.error{background:var(--err);box-shadow:0 0 10px var(--err)}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.85)}}
+
+/* ─── Panel ──────────────────────────────────────────────── */
+.panel{
+  background:var(--panel);border:1px solid var(--border);border-radius:4px;
+  overflow:hidden;margin-bottom:12px;position:relative;
+}
+.panel::before{
+  content:'';position:absolute;top:0;left:0;right:0;height:1px;
+  background:linear-gradient(90deg,transparent,var(--glow),transparent);opacity:.4;
+}
+.panel-title{
+  font-family:var(--head);font-size:9px;font-weight:700;letter-spacing:.2em;color:var(--muted);
+  padding:12px 16px 10px;border-bottom:1px solid var(--border);
+  display:flex;align-items:center;justify-content:space-between;
+}
+.badge{
+  background:rgba(0,255,224,.08);border:1px solid rgba(0,255,224,.2);
+  color:var(--glow);font-size:8px;letter-spacing:.15em;padding:2px 8px;border-radius:2px;
+}
+.badge.warn{background:rgba(255,149,0,.08);border-color:rgba(255,149,0,.3);color:var(--warn)}
+.badge.ok{background:rgba(0,255,136,.08);border-color:rgba(0,255,136,.3);color:var(--ok)}
+
+/* ─── Config panel ───────────────────────────────────────── */
+.cfg-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:16px}
+.cfg-full{grid-column:1/-1}
+.cfg-label{font-size:9px;color:var(--muted);letter-spacing:.12em;margin-bottom:5px}
+.cfg-input{
+  width:100%;background:#050810;border:1px solid var(--border);border-radius:3px;
+  color:var(--text);padding:8px 10px;font-family:var(--mono);font-size:11px;
+  outline:none;transition:border-color .15s;
+}
+.cfg-input:focus{border-color:var(--glow)}
+.cfg-input::placeholder{color:var(--muted)}
+.btn-connect{
+  width:calc(100% - 32px);margin:0 16px 16px;padding:12px;
+  font-family:var(--head);font-size:10px;font-weight:700;letter-spacing:.18em;
+  border:1px solid var(--glow);background:rgba(0,255,224,.07);color:var(--glow);
+  border-radius:3px;cursor:pointer;transition:background .15s,box-shadow .15s;
+}
+.btn-connect:hover{background:rgba(0,255,224,.14);box-shadow:0 0 16px rgba(0,255,224,.2)}
+.btn-connect.disconnecting{border-color:var(--err);background:rgba(255,45,85,.07);color:var(--err)}
+.conn-error{
+  display:none;margin:0 16px 12px;padding:8px 12px;font-size:10px;
+  background:rgba(255,45,85,.07);border:1px solid rgba(255,45,85,.2);
+  color:var(--err);border-radius:3px;
+}
+.conn-error.show{display:block}
+
+/* ─── Traffic light visualizer ───────────────────────────── */
+.tl-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:16px}
+.tl-box{
+  background:#0a0f1e;border:1px solid var(--border);border-radius:6px;
+  padding:12px 10px;text-align:center;
+}
+.tl-label{font-size:9px;color:var(--muted);letter-spacing:.15em;margin-bottom:10px}
+.lights{display:flex;flex-direction:column;gap:6px;align-items:center}
+.bulb{width:24px;height:24px;border-radius:50%;border:1px solid rgba(255,255,255,.08);transition:background .3s,box-shadow .3s}
+.bulb.r-off{background:#2a0a0a}
+.bulb.y-off{background:#2a1f00}
+.bulb.g-off{background:#002a14}
+.bulb.r-on{background:var(--red);box-shadow:0 0 14px var(--red)}
+.bulb.y-on{background:var(--yellow);box-shadow:0 0 14px var(--yellow)}
+.bulb.g-on{background:var(--green);box-shadow:0 0 14px var(--green)}
+
+/* ─── Phase info ─────────────────────────────────────────── */
+.phase-bar{
+  margin:0 16px 14px;background:#0a0f1e;border:1px solid var(--border);
+  border-radius:4px;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;
+}
+.phase-name{font-family:var(--head);font-size:10px;color:var(--glow);letter-spacing:.1em}
+.phase-timer{font-size:18px;font-family:var(--head);font-weight:700;color:var(--text)}
+.prog-track{height:3px;background:var(--border);border-radius:2px;margin:8px 16px}
+.prog-fill{height:100%;border-radius:2px;background:linear-gradient(90deg,var(--glow2),var(--glow));transition:width .5s linear}
+
+/* ─── Device info ────────────────────────────────────────── */
+.dev-grid{display:grid;grid-template-columns:1fr 1fr;gap:0;padding:0}
+.dev-item{padding:10px 16px;border-bottom:1px solid var(--border)}
+.dev-item:nth-child(even){border-left:1px solid var(--border)}
+.dev-item:last-child,.dev-item:nth-last-child(2):not(:nth-child(even)){border-bottom:none}
+.dev-key{font-size:9px;color:var(--muted);letter-spacing:.1em;margin-bottom:3px}
+.dev-val{font-size:12px;color:var(--text)}
+
+/* ─── Duration control ───────────────────────────────────── */
+.dur-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:16px}
+.dur-item{text-align:center}
+.dur-label{font-size:9px;color:var(--muted);letter-spacing:.12em;margin-bottom:8px}
+.dur-val{font-family:var(--head);font-size:22px;font-weight:700;margin-bottom:8px}
+.dur-val.red{color:var(--red)}.dur-val.yel{color:var(--yellow)}.dur-val.grn{color:var(--green)}
+.dur-controls{display:flex;gap:6px;justify-content:center}
+.dur-btn{
+  width:28px;height:28px;background:rgba(255,255,255,.04);border:1px solid var(--border);
+  color:var(--text);border-radius:3px;cursor:pointer;font-size:16px;
+  display:flex;align-items:center;justify-content:center;transition:background .15s,border-color .15s;
+}
+.dur-btn:hover{background:rgba(0,255,224,.08);border-color:var(--glow)}
+.edit-indicator{
+  display:none;margin:0 16px 6px;padding:6px 12px;
+  background:rgba(255,149,0,.07);border:1px solid rgba(255,149,0,.25);
+  border-radius:3px;font-size:10px;color:var(--warn);letter-spacing:.08em;text-align:center;
+}
+.edit-indicator.show{display:block}
+.btn-apply{
+  width:calc(100% - 32px);margin:0 16px 8px;padding:12px;
+  font-family:var(--head);font-size:10px;font-weight:700;letter-spacing:.18em;
+  border:1px solid var(--ok);background:rgba(0,255,136,.07);color:var(--ok);
+  border-radius:3px;cursor:pointer;transition:background .15s,box-shadow .15s;
+}
+.btn-apply:hover:not(:disabled){background:rgba(0,255,136,.14);box-shadow:0 0 16px rgba(0,255,136,.2)}
+.btn-apply:disabled{border-color:var(--border);color:var(--muted);cursor:not-allowed;background:transparent}
+.btn-apply.has-changes{
+  border-color:var(--warn);background:rgba(255,149,0,.1);color:var(--warn);
+  box-shadow:0 0 12px rgba(255,149,0,.15);animation:pulse-warn 1.5s ease-in-out infinite;
+}
+@keyframes pulse-warn{0%,100%{box-shadow:0 0 8px rgba(255,149,0,.15)}50%{box-shadow:0 0 20px rgba(255,149,0,.35)}}
+.apply-msg{text-align:center;font-size:10px;margin:0 16px 12px;letter-spacing:.08em;min-height:16px}
+.apply-msg.ok{color:var(--ok)}.apply-msg.err{color:var(--err)}
+
+/* ─── Log ────────────────────────────────────────────────── */
+.log-head{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:10px 14px;border-bottom:1px solid var(--border);
+}
+.log-title{font-family:var(--head);font-size:9px;color:var(--muted);letter-spacing:.2em}
+.log-clear{
+  font-size:9px;color:var(--muted);background:none;border:1px solid var(--border);
+  border-radius:2px;padding:2px 8px;cursor:pointer;transition:border-color .15s;font-family:var(--mono);
+}
+.log-clear:hover{border-color:var(--muted);color:var(--text)}
+.log-body{padding:8px 14px;max-height:160px;overflow-y:auto;font-size:11px;line-height:1.9}
+.log-body::-webkit-scrollbar{width:3px}
+.log-body::-webkit-scrollbar-thumb{background:var(--border)}
+.le{display:flex;gap:8px}
+.le-ts{color:var(--muted);flex-shrink:0}
+.le-ok{color:var(--ok)}.le-err{color:var(--err)}.le-warn{color:var(--warn)}.le-info{color:var(--glow2)}
+.le-msg{color:var(--text);word-break:break-all}
+
+/* ─── Offline overlay ────────────────────────────────────── */
+.offline-overlay{
+  position:absolute;inset:0;background:rgba(5,8,16,.7);
+  display:flex;align-items:center;justify-content:center;
+  border-radius:4px;font-size:11px;color:var(--muted);letter-spacing:.1em;
+  backdrop-filter:blur(2px);z-index:10;
+}
+.has-overlay{position:relative}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- Header -->
+<div class="hdr">
+  <div class="brand">TRAFFIC<span>LIGHT</span> // MQTT</div>
+  <div class="conn-status">
+    <div class="dot" id="dot"></div>
+    <span id="connLabel">DISCONNECTED</span>
+  </div>
+</div>
+
+<!-- Config & Connect -->
+<div class="panel">
+  <div class="panel-title">MQTT CONFIG <span class="badge" id="cfgBadge">OFFLINE</span></div>
+  <div class="cfg-grid">
+    <div class="cfg-full">
+      <div class="cfg-label">BROKER HOST (HiveMQ Cloud)</div>
+      <input class="cfg-input" id="cfgHost" type="text"
+             placeholder="xxxx.s1.eu.hivemq.cloud"
+             value="">
+    </div>
+    <div>
+      <div class="cfg-label">USERNAME</div>
+      <input class="cfg-input" id="cfgUser" type="text" placeholder="username">
+    </div>
+    <div>
+      <div class="cfg-label">PASSWORD</div>
+      <input class="cfg-input" id="cfgPass" type="password" placeholder="password">
+    </div>
+  </div>
+  <div class="conn-error" id="connError"></div>
+  <button class="btn-connect" id="btnConnect" onclick="toggleConnect()">▶ CONNECT</button>
+</div>
+
+<!-- Live Status -->
+<div class="panel has-overlay" id="statusPanel">
+  <div class="offline-overlay" id="statusOverlay">WAITING FOR CONNECTION</div>
+  <div class="panel-title">LIVE STATUS <span class="badge" id="phaseBadge">–</span></div>
+  <div class="tl-grid">
+    <div class="tl-box">
+      <div class="tl-label">UTARA</div>
+      <div class="lights">
+        <div class="bulb r-off" id="u-r"></div>
+        <div class="bulb y-off" id="u-y"></div>
+        <div class="bulb g-off" id="u-g"></div>
+      </div>
+    </div>
+    <div class="tl-box">
+      <div class="tl-label">SELATAN</div>
+      <div class="lights">
+        <div class="bulb r-off" id="s-r"></div>
+        <div class="bulb y-off" id="s-y"></div>
+        <div class="bulb g-off" id="s-g"></div>
+      </div>
+    </div>
+    <div class="tl-box">
+      <div class="tl-label">TIMUR</div>
+      <div class="lights">
+        <div class="bulb r-off" id="t-r"></div>
+        <div class="bulb y-off" id="t-y"></div>
+        <div class="bulb g-off" id="t-g"></div>
+      </div>
+    </div>
+    <div class="tl-box">
+      <div class="tl-label">BARAT</div>
+      <div class="lights">
+        <div class="bulb r-off" id="b-r"></div>
+        <div class="bulb y-off" id="b-y"></div>
+        <div class="bulb g-off" id="b-g"></div>
+      </div>
+    </div>
+  </div>
+  <div class="phase-bar">
+    <div class="phase-name" id="phaseText">–</div>
+    <div class="phase-timer" id="phaseTimer">–</div>
+  </div>
+  <div class="prog-track">
+    <div class="prog-fill" id="progFill" style="width:0%"></div>
+  </div>
+  <div style="height:10px"></div>
+</div>
+
+<!-- Device Info -->
+<div class="panel has-overlay" id="devPanel">
+  <div class="offline-overlay" id="devOverlay">WAITING FOR CONNECTION</div>
+  <div class="panel-title">DEVICE INFO <span class="badge ok" id="mqttBadge">MQTT</span></div>
+  <div class="dev-grid">
+    <div class="dev-item"><div class="dev-key">IP ADDRESS</div><div class="dev-val" id="devIp">–</div></div>
+    <div class="dev-item"><div class="dev-key">RSSI</div><div class="dev-val" id="devRssi">–</div></div>
+    <div class="dev-item"><div class="dev-key">LAST UPDATE</div><div class="dev-val" id="devLast">–</div></div>
+    <div class="dev-item"><div class="dev-key">PHASE</div><div class="dev-val" id="devPhase">–</div></div>
+  </div>
+</div>
+
+<!-- Duration Control -->
+<div class="panel has-overlay" id="durPanel">
+  <div class="offline-overlay" id="durOverlay">WAITING FOR CONNECTION</div>
+  <div class="panel-title">DURASI LAMPU <span class="badge" id="durBadge">LIVE CONTROL</span></div>
+  <div class="edit-indicator" id="editInd">⚠ MODE EDIT — Tekan TERAPKAN untuk kirim ke ESP32</div>
+  <div class="dur-grid">
+    <div class="dur-item">
+      <div class="dur-label">MERAH (s)</div>
+      <div class="dur-val red" id="redVal">4</div>
+      <div class="dur-controls">
+        <button class="dur-btn" onclick="adj('red',-1)">−</button>
+        <button class="dur-btn" onclick="adj('red',+1)">+</button>
+      </div>
+    </div>
+    <div class="dur-item">
+      <div class="dur-label">KUNING (s)</div>
+      <div class="dur-val yel" id="yelVal">2</div>
+      <div class="dur-controls">
+        <button class="dur-btn" onclick="adj('yel',-1)">−</button>
+        <button class="dur-btn" onclick="adj('yel',+1)">+</button>
+      </div>
+    </div>
+    <div class="dur-item">
+      <div class="dur-label">HIJAU (s)</div>
+      <div class="dur-val grn" id="grnVal">4</div>
+      <div class="dur-controls">
+        <button class="dur-btn" onclick="adj('grn',-1)">−</button>
+        <button class="dur-btn" onclick="adj('grn',+1)">+</button>
+      </div>
+    </div>
+  </div>
+  <button class="btn-apply" id="btnApply" onclick="applyDuration()" disabled>▶ TERAPKAN DURASI</button>
+  <div class="apply-msg" id="applyMsg"></div>
+</div>
+
+<!-- Log -->
+<div class="panel">
+  <div class="log-head">
+    <div class="log-title">SYSTEM LOG</div>
+    <button class="log-clear" onclick="clearLog()">CLEAR</button>
+  </div>
+  <div class="log-body" id="logBody"></div>
+</div>
+
+</div><!-- .wrap -->
+
+<script>
+// ╔══════════════════════════════════════════════════════════╗
+// ║            CONFIG DEFAULT — UBAH SESUAI KEBUTUHAN       ║
+// ╚══════════════════════════════════════════════════════════╝
+// Kamu bisa isi langsung di input, atau hardcode di sini:
+var DEFAULT_HOST = '';   // contoh: 'abc123.s1.eu.hivemq.cloud'
+var DEFAULT_USER = '';
+var DEFAULT_PASS = '';
+
+// ── MQTT Topics (harus sama dengan ESP32) ─────────────────
+var TOPIC_STATUS = 'trafficlight/status';
+var TOPIC_SETDUR = 'trafficlight/setdur';
+var TOPIC_LOG    = 'trafficlight/log';
+var TOPIC_CMD    = 'trafficlight/cmd';
+
+// ── State ─────────────────────────────────────────────────
+var mqttClient   = null;
+var isConnected  = false;
+var isEditing    = false;
+var editTimer    = null;
+var dur          = { red: 4, yel: 2, grn: 4 };
+var serverDur    = { red: 4, yel: 2, grn: 4 };
+
+// Phase state untuk countdown
+var curPhase     = 0;
+var phaseElapsed = 0;
+var phaseDur     = 4000;
+var lastTick     = Date.now();
+
+// Fase names
+var PHASE_NAMES  = ['NS GREEN','NS KUNING','EW GREEN','EW KUNING'];
+var PHASE_BADGES = ['NS-GREEN','NS-YELLOW','EW-GREEN','EW-YELLOW'];
+var LIGHTS = {
+  0: [0,0,1, 0,0,1, 1,0,0, 1,0,0],
+  1: [0,1,0, 0,1,0, 1,0,0, 1,0,0],
+  2: [1,0,0, 1,0,0, 0,0,1, 0,0,1],
+  3: [1,0,0, 1,0,0, 0,1,0, 0,1,0]
+};
+var IDS = ['u-r','u-y','u-g','s-r','s-y','s-g','t-r','t-y','t-g','b-r','b-y','b-g'];
+var CLS = ['r',  'y',  'g',  'r',  'y',  'g',  'r',  'y',  'g',  'r',  'y',  'g'];
+
+// ── Init ──────────────────────────────────────────────────
+if (DEFAULT_HOST) document.getElementById('cfgHost').value = DEFAULT_HOST;
+if (DEFAULT_USER) document.getElementById('cfgUser').value = DEFAULT_USER;
+if (DEFAULT_PASS) document.getElementById('cfgPass').value = DEFAULT_PASS;
+
+// ── Log ───────────────────────────────────────────────────
+function ts() {
+  var d=new Date();
+  return [d.getHours(),d.getMinutes(),d.getSeconds()]
+    .map(function(n){return ('0'+n).slice(-2);}).join(':');
+}
+function log(msg, type) {
+  var cls = {ok:'le-ok',err:'le-err',warn:'le-warn',info:'le-info'}[type||'info']||'le-info';
+  var el  = document.createElement('div');
+  el.className = 'le';
+  el.innerHTML = '<span class="le-ts">'+ts()+'</span>'
+               + '<span class="'+cls+'">'+(type||'info').toUpperCase()+'</span>'
+               + '<span class="le-msg">'+msg+'</span>';
+  var lb = document.getElementById('logBody');
+  lb.appendChild(el);
+  lb.scrollTop = lb.scrollHeight;
+}
+function clearLog() {
+  document.getElementById('logBody').innerHTML = '';
+  log('Log cleared', 'info');
+}
+
+// ── UI Helpers ────────────────────────────────────────────
+function setOverlay(panelId, overlayId, show) {
+  document.getElementById(overlayId).style.display = show ? 'flex' : 'none';
+}
+
+function updateConnUI(state) {
+  // state: 'disconnected' | 'connecting' | 'connected' | 'error'
+  var dot   = document.getElementById('dot');
+  var label = document.getElementById('connLabel');
+  var btn   = document.getElementById('btnConnect');
+  var badge = document.getElementById('cfgBadge');
+
+  dot.className = 'dot';
+  if (state === 'connected') {
+    dot.classList.add('online');
+    label.textContent = 'CONNECTED';
+    badge.textContent = 'ONLINE';
+    badge.className   = 'badge ok';
+    btn.textContent   = '■ DISCONNECT';
+    btn.className     = 'btn-connect disconnecting';
+    document.getElementById('btnApply').disabled = false;
+    setOverlay('statusPanel','statusOverlay',false);
+    setOverlay('devPanel','devOverlay',false);
+    setOverlay('durPanel','durOverlay',false);
+  } else if (state === 'connecting') {
+    dot.classList.add('connecting');
+    label.textContent = 'CONNECTING...';
+    badge.textContent = 'CONNECTING';
+    badge.className   = 'badge warn';
+    btn.textContent   = '... CONNECTING';
+    btn.className     = 'btn-connect';
+  } else if (state === 'error') {
+    dot.classList.add('error');
+    label.textContent = 'ERROR';
+    badge.textContent = 'ERROR';
+    badge.className   = 'badge warn';
+    btn.textContent   = '▶ CONNECT';
+    btn.className     = 'btn-connect';
+    document.getElementById('btnApply').disabled = true;
+    setOverlay('statusPanel','statusOverlay',true);
+    setOverlay('devPanel','devOverlay',true);
+    setOverlay('durPanel','durOverlay',true);
+  } else {
+    // disconnected
+    label.textContent = 'DISCONNECTED';
+    badge.textContent = 'OFFLINE';
+    badge.className   = 'badge';
+    btn.textContent   = '▶ CONNECT';
+    btn.className     = 'btn-connect';
+    document.getElementById('btnApply').disabled = true;
+    setOverlay('statusPanel','statusOverlay',true);
+    setOverlay('devPanel','devOverlay',true);
+    setOverlay('durPanel','durOverlay',true);
+  }
+}
+
+// ── Update traffic light visual ───────────────────────────
+function updateLights(phase) {
+  var L = LIGHTS[phase] || LIGHTS[0];
+  for (var i = 0; i < 12; i++) {
+    var el = document.getElementById(IDS[i]);
+    if (!el) continue;
+    el.className = 'bulb ' + (L[i] ? CLS[i]+'-on' : CLS[i]+'-off');
+  }
+  document.getElementById('phaseBadge').textContent = PHASE_BADGES[phase] || '–';
+  document.getElementById('phaseText').textContent  = PHASE_NAMES[phase]  || '–';
+  document.getElementById('devPhase').textContent   = PHASE_NAMES[phase]  || '–';
+}
+
+function getDurForPhase(phase) {
+  if (phase === 0 || phase === 2) return dur.grn * 1000;
+  if (phase === 1 || phase === 3) return dur.yel * 1000;
+  return dur.red * 1000;
+}
+
+// ── Countdown ticker (runs locally, synced from MQTT) ─────
+setInterval(function() {
+  if (!isConnected) return;
+  var now  = Date.now();
+  var dt   = now - lastTick;
+  lastTick = now;
+  phaseElapsed += dt;
+
+  var remaining = Math.max(0, phaseDur - phaseElapsed);
+  document.getElementById('phaseTimer').textContent = (remaining / 1000).toFixed(1) + 's';
+  var prog = Math.min(100, (phaseElapsed / phaseDur) * 100);
+  document.getElementById('progFill').style.width = prog + '%';
+}, 200);
+
+// ── Parse status message from ESP32 ──────────────────────
+function handleStatus(data) {
+  curPhase     = data.phase || 0;
+  phaseElapsed = data.elapsed || 0;
+  phaseDur     = getDurForPhase(curPhase);
+  lastTick     = Date.now();
+
+  updateLights(curPhase);
+
+  // Update device info
+  if (data.ip)   document.getElementById('devIp').textContent   = data.ip;
+  if (data.rssi) document.getElementById('devRssi').textContent = data.rssi + ' dBm';
+  document.getElementById('devLast').textContent = ts();
+
+  // Update durasi hanya kalau tidak sedang edit
+  if (!isEditing) {
+    if (data.red) { dur.red = Math.round(data.red / 1000); serverDur.red = dur.red; document.getElementById('redVal').textContent = dur.red; }
+    if (data.yel) { dur.yel = Math.round(data.yel / 1000); serverDur.yel = dur.yel; document.getElementById('yelVal').textContent = dur.yel; }
+    if (data.grn) { dur.grn = Math.round(data.grn / 1000); serverDur.grn = dur.grn; document.getElementById('grnVal').textContent = dur.grn; }
+  }
+}
+
+// ── Duration edit ─────────────────────────────────────────
+function enterEditMode() {
+  isEditing = true;
+  document.getElementById('editInd').classList.add('show');
+  document.getElementById('btnApply').classList.add('has-changes');
+  if (editTimer) clearTimeout(editTimer);
+  editTimer = setTimeout(function() {
+    exitEditMode(false);
+    log('Mode edit timeout — nilai dikembalikan dari server', 'warn');
+  }, 20000);
+}
+
+function exitEditMode(applied) {
+  isEditing = false;
+  if (editTimer) { clearTimeout(editTimer); editTimer = null; }
+  document.getElementById('editInd').classList.remove('show');
+  document.getElementById('btnApply').classList.remove('has-changes');
+  if (!applied) {
+    // Kembalikan nilai dari server
+    dur.red = serverDur.red; document.getElementById('redVal').textContent = dur.red;
+    dur.yel = serverDur.yel; document.getElementById('yelVal').textContent = dur.yel;
+    dur.grn = serverDur.grn; document.getElementById('grnVal').textContent = dur.grn;
+  }
+}
+
+window.adj = function(color, delta) {
+  if (!isConnected) return;
+  enterEditMode();
+  dur[color] = Math.max(1, Math.min(60, dur[color] + delta));
+  document.getElementById(color + 'Val').textContent = dur[color];
+};
+
+window.applyDuration = function() {
+  if (!isConnected || !mqttClient) return;
+  var msg = document.getElementById('applyMsg');
+  msg.className = 'apply-msg';
+  msg.textContent = '';
+
+  var payload = JSON.stringify({
+    red: dur.red * 1000,
+    yel: dur.yel * 1000,
+    grn: dur.grn * 1000
+  });
+
+  try {
+    mqttClient.publish(TOPIC_SETDUR, payload, { qos: 1 });
+    msg.className = 'apply-msg ok';
+    msg.textContent = '✓ Dikirim via MQTT — menunggu konfirmasi ESP32';
+    log('Durasi dikirim: M=' + dur.red + 's K=' + dur.yel + 's H=' + dur.grn + 's', 'ok');
+    serverDur.red = dur.red; serverDur.yel = dur.yel; serverDur.grn = dur.grn;
+    exitEditMode(true);
+    setTimeout(function() { msg.textContent = ''; }, 4000);
+  } catch (e) {
+    msg.className = 'apply-msg err';
+    msg.textContent = '✗ Gagal publish: ' + e.message;
+    log('Gagal publish MQTT: ' + e.message, 'err');
+  }
+};
+
+// ── MQTT Connect / Disconnect ─────────────────────────────
+window.toggleConnect = function() {
+  if (isConnected && mqttClient) {
+    mqttClient.end(true);
+    isConnected = false;
+    updateConnUI('disconnected');
+    log('Disconnected', 'warn');
+    return;
+  }
+
+  var host = document.getElementById('cfgHost').value.trim();
+  var user = document.getElementById('cfgUser').value.trim();
+  var pass = document.getElementById('cfgPass').value.trim();
+
+  var errEl = document.getElementById('connError');
+  errEl.className = 'conn-error';
+  errEl.textContent = '';
+
+  if (!host || !user || !pass) {
+    errEl.className = 'conn-error show';
+    errEl.textContent = '✗ Host, username, dan password harus diisi';
+    return;
+  }
+
+  updateConnUI('connecting');
+  log('Connecting ke ' + host + '...', 'info');
+
+  var clientId = 'Dashboard-' + Math.random().toString(16).substr(2, 8);
+
+  // Koneksi via WebSocket Secure (port 8884)
+  mqttClient = mqtt.connect('wss://' + host + ':8884/mqtt', {
+    clientId:  clientId,
+    username:  user,
+    password:  pass,
+    keepalive: 30,
+    reconnectPeriod: 5000,
+    connectTimeout: 10000,
+  });
+
+  mqttClient.on('connect', function() {
+    isConnected = true;
+    updateConnUI('connected');
+    log('Connected ke broker MQTT!', 'ok');
+    log('Client ID: ' + clientId, 'info');
+    errEl.className = 'conn-error';
+
+    mqttClient.subscribe(TOPIC_STATUS, { qos: 0 });
+    mqttClient.subscribe(TOPIC_LOG,    { qos: 0 });
+    log('Subscribe: ' + TOPIC_STATUS + ', ' + TOPIC_LOG, 'info');
+
+    // Minta status sekarang
+    mqttClient.publish(TOPIC_CMD, 'status');
+  });
+
+  mqttClient.on('message', function(topic, payload) {
+    var msg = payload.toString();
+
+    if (topic === TOPIC_STATUS) {
+      try {
+        var data = JSON.parse(msg);
+        handleStatus(data);
+      } catch (e) {
+        log('JSON parse error: ' + e.message, 'err');
+      }
+    }
+
+    if (topic === TOPIC_LOG) {
+      try {
+        var d = JSON.parse(msg);
+        log('[ESP32] ' + d.msg, d.type === 'err' ? 'err' : 'info');
+      } catch (e) {
+        log('[ESP32] ' + msg, 'info');
+      }
+    }
+  });
+
+  mqttClient.on('error', function(err) {
+    log('MQTT Error: ' + err.message, 'err');
+    errEl.className = 'conn-error show';
+    errEl.textContent = '✗ ' + err.message;
+    updateConnUI('error');
+    isConnected = false;
+  });
+
+  mqttClient.on('reconnect', function() {
+    log('Reconnecting...', 'warn');
+    updateConnUI('connecting');
+    isConnected = false;
+  });
+
+  mqttClient.on('offline', function() {
+    log('Broker offline / tidak terjangkau', 'warn');
+    updateConnUI('error');
+    isConnected = false;
+  });
+
+  mqttClient.on('close', function() {
+    if (isConnected) {
+      isConnected = false;
+      updateConnUI('disconnected');
+      log('Koneksi tertutup', 'warn');
+    }
+  });
+};
+
+// ── Init ──────────────────────────────────────────────────
+updateConnUI('disconnected');
+log('Dashboard siap — isi config dan klik CONNECT', 'info');
+log('Pastikan ESP32 sudah running dan connect ke broker yang sama', 'info');
+</script>
+</body>
+</html>
